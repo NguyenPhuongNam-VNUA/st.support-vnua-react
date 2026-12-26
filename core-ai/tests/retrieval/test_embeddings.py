@@ -135,3 +135,43 @@ async def test_embedding_retries_rate_limit_without_fake_vector(mock_settings) -
 
     assert attempts == 2
     assert len(vector) == 128
+
+
+@pytest.mark.asyncio
+async def test_chat_queries_do_not_wait_for_the_ingestion_interval(
+    mock_settings, monkeypatch
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"embedding": {"values": [1.0] * 128}})
+
+    settings = mock_settings.model_copy(update={"embedding_min_interval_seconds": 5.0})
+    monkeypatch.setattr("core_ai.retrieval.embeddings.get_redis_client", lambda: None)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = GeminiEmbedding2Embeddings(
+            dimension=128, api_key="test-embedding-key", settings=settings, client=client
+        )
+        await service.embed_documents(["chunk"])  # an ingestion job holds the next slot
+        async with asyncio.timeout(1):
+            vectors = await asyncio.gather(*(service.embed_query(f"q{i}") for i in range(10)))
+
+    assert len(vectors) == 10
+
+
+@pytest.mark.asyncio
+async def test_chat_query_gives_up_on_a_long_provider_backoff(mock_settings) -> None:
+    attempts = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(429, headers={"Retry-After": "40"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = GeminiEmbedding2Embeddings(
+            dimension=128, api_key="test-embedding-key", settings=mock_settings, client=client
+        )
+        async with asyncio.timeout(1):
+            with pytest.raises(RuntimeError, match="Gemini embedding request failed"):
+                await service.embed_query("test")
+
+    assert attempts == 1

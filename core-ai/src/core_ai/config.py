@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     embedding_min_interval_seconds: float = Field(
         default=5.0, ge=0.0, le=60.0, alias="EMBEDDING_MIN_INTERVAL_SECONDS"
     )
+    embedding_query_min_interval_seconds: float = Field(
+        default=0.0, ge=0.0, le=10.0, alias="EMBEDDING_QUERY_MIN_INTERVAL_SECONDS"
+    )
     embedding_max_retries: int = Field(default=3, ge=0, le=5, alias="EMBEDDING_MAX_RETRIES")
     reranker_timeout_seconds: float = Field(
         default=10.0, ge=0.05, le=10.0, alias="RERANKER_TIMEOUT_SECONDS"
