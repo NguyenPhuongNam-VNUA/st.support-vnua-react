@@ -5,6 +5,8 @@ import { AuthorizationError, requireAuthenticatedUser } from '@/lib/auth/authori
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -27,6 +29,12 @@ export async function POST(request: NextRequest) {
     const rawForwarded = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip');
     const clientIp = rawForwarded ? rawForwarded.split(',')[0].trim() : '127.0.0.1';
 
+    // core-ai keys chat memory by this id, so only unguessable UUIDs are accepted.
+    const conversationId =
+      typeof body?.conversation_id === 'string' && UUID_RE.test(body.conversation_id.trim())
+        ? body.conversation_id.trim().toLowerCase()
+        : crypto.randomUUID();
+
     const upstream = await callAiAgent(
       '/v1/chat',
       {
@@ -38,7 +46,7 @@ export async function POST(request: NextRequest) {
         },
         body: JSON.stringify({
           message: question,
-          conversation_id: body?.conversation_id,
+          conversation_id: conversationId,
           client_ip: clientIp,
           history: Array.isArray(body?.messages) ? body.messages.slice(-6) : [],
           locale: 'vi-VN',

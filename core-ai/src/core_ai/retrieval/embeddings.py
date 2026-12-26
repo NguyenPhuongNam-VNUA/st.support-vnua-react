@@ -14,7 +14,12 @@ from core_ai.observability.metrics import record_external_call
 logger = logging.getLogger("core_ai.retrieval.embeddings")
 
 _LOCAL_RATE_LOCK = asyncio.Lock()
-_LOCAL_NEXT_ALLOWED_AT = 0.0
+_LOCAL_NEXT_ALLOWED_AT: dict[str, float] = {}
+
+# Chat queries run inside the request deadline: retry quickly, then let the pipeline
+# degrade to keyword search instead of waiting out a long provider back-off.
+_QUERY_RETRY_BASE_SECONDS = 0.5
+_QUERY_MAX_RETRY_DELAY_SECONDS = 2.0
 
 _RESERVE_EMBEDDING_SLOT_LUA = """
 local redis_time = redis.call('TIME')
@@ -96,6 +101,7 @@ class GeminiEmbedding2Embeddings:
         self.timeout = httpx.Timeout(self.settings.embedding_timeout_seconds)
         self.max_concurrency = self.settings.embedding_max_concurrency
         self.min_interval_seconds = self.settings.embedding_min_interval_seconds
+        self.query_min_interval_seconds = self.settings.embedding_query_min_interval_seconds
         self.max_retries = self.settings.embedding_max_retries
         self._client = client
 
@@ -108,12 +114,18 @@ class GeminiEmbedding2Embeddings:
         """Signals call-budget accounting in the orchestration layer."""
         return True
 
-    async def _wait_for_rate_slot(self) -> None:
-        """Reserve one global embedding slot, falling back to an in-process limiter."""
-        if self.min_interval_seconds <= 0:
+    async def _wait_for_rate_slot(self, *, interactive: bool = False) -> None:
+        """Reserve one global embedding slot, falling back to an in-process limiter.
+
+        Chat queries and document ingestion use separate queues, so a running
+        ingestion job never holds up students.
+        """
+        interval = self.query_min_interval_seconds if interactive else self.min_interval_seconds
+        if interval <= 0:
             return
 
-        interval_ms = max(1, int(self.min_interval_seconds * 1000))
+        slot_key = "core-ai:embedding:next-allowed-at" + (":query" if interactive else "")
+        interval_ms = max(1, int(interval * 1000))
         redis_client = get_redis_client()
         if redis_client is not None:
             try:
@@ -121,7 +133,7 @@ class GeminiEmbedding2Embeddings:
                     await redis_client.eval(
                         _RESERVE_EMBEDDING_SLOT_LUA,
                         1,
-                        "core-ai:embedding:next-allowed-at",
+                        slot_key,
                         interval_ms,
                     )
                 )
@@ -134,13 +146,12 @@ class GeminiEmbedding2Embeddings:
                     type(exc).__name__,
                 )
 
-        global _LOCAL_NEXT_ALLOWED_AT
         loop = asyncio.get_running_loop()
         async with _LOCAL_RATE_LOCK:
-            wait_seconds = max(0.0, _LOCAL_NEXT_ALLOWED_AT - loop.time())
-            if wait_seconds:
-                await asyncio.sleep(wait_seconds)
-            _LOCAL_NEXT_ALLOWED_AT = loop.time() + self.min_interval_seconds
+            slot_at = max(loop.time(), _LOCAL_NEXT_ALLOWED_AT.get(slot_key, 0.0))
+            _LOCAL_NEXT_ALLOWED_AT[slot_key] = slot_at + interval
+        # Sleep outside the lock so one queue cannot block the other.
+        await asyncio.sleep(max(0.0, slot_at - loop.time()))
 
     async def _request_embedding_once(
         self, client: httpx.AsyncClient, text: str
@@ -169,10 +180,12 @@ class GeminiEmbedding2Embeddings:
             raise RuntimeError("Gemini embedding response contains non-finite values")
         return _l2_normalize(vector)
 
-    async def _request_embedding(self, client: httpx.AsyncClient, text: str) -> List[float]:
+    async def _request_embedding(
+        self, client: httpx.AsyncClient, text: str, *, interactive: bool = False
+    ) -> List[float]:
         last_error: Optional[Exception] = None
         for attempt in range(self.max_retries + 1):
-            await self._wait_for_rate_slot()
+            await self._wait_for_rate_slot(interactive=interactive)
             try:
                 return await self._request_embedding_once(client, text)
             except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
@@ -190,8 +203,11 @@ class GeminiEmbedding2Embeddings:
                     retry_delay = 0.0
                 retry_delay = max(
                     retry_delay,
-                    self.min_interval_seconds * (2**attempt),
+                    (_QUERY_RETRY_BASE_SECONDS if interactive else self.min_interval_seconds)
+                    * (2**attempt),
                 )
+                if interactive and retry_delay > _QUERY_MAX_RETRY_DELAY_SECONDS:
+                    break
                 logger.warning(
                     "Retrying Gemini embedding after %s (attempt %d/%d, wait %.1fs)",
                     status_code or type(exc).__name__,
@@ -210,11 +226,15 @@ class GeminiEmbedding2Embeddings:
         self,
         texts: List[str],
         on_progress: Optional[Callable[[int, int], Awaitable[None]]] = None,
+        *,
+        interactive: bool = False,
     ) -> List[List[float]]:
         async def embed_all(client: httpx.AsyncClient) -> List[List[float]]:
             vectors: List[List[float]] = []
             for completed, text in enumerate(texts, start=1):
-                vectors.append(await self._request_embedding(client, text))
+                vectors.append(
+                    await self._request_embedding(client, text, interactive=interactive)
+                )
                 if on_progress is not None:
                     await on_progress(completed, len(texts))
             return vectors
@@ -229,7 +249,7 @@ class GeminiEmbedding2Embeddings:
         if not text or not text.strip():
             return [0.0] * self._dimension
         prepared = f"task: question answering | query: {text.strip()}"
-        return (await self._embed_prepared([prepared]))[0]
+        return (await self._embed_prepared([prepared], interactive=True))[0]
 
     async def embed_documents(
         self,

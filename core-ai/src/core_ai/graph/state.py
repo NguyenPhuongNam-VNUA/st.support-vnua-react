@@ -95,6 +95,7 @@ class GraphState(TypedDict, total=False):
     total_tokens: int
     event_queue: Optional[Any]
     streamed_deltas_count: int
+    uses_session_context: bool  # Answer drew on chat history/profile; must not be cached
 
     # 7. Routing & Terminal Status
     status: RouteStatus
