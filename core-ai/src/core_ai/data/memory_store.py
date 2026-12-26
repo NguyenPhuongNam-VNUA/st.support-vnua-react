@@ -1,6 +1,6 @@
 """In-memory RAM session store with 48-hour TTL and student personalization.
 
-Maintains conversation history and extracted student profile in RAM per IP / session.
+Maintains conversation history and extracted student profile in RAM per conversation.
 Provides zero-cost heuristic summarization to personalize answers without extra LLM calls.
 """
 
@@ -133,7 +133,7 @@ class SessionMemoryStore:
             self._save_to_disk()
 
     def get_or_create(self, session_key: str) -> SessionData:
-        """Retrieves or creates a session for the given IP/key, updating access time."""
+        """Retrieves or creates a session for the given key, updating access time."""
         self._cleanup_expired()
         session = self._sessions.get(session_key)
         now = time.time()
@@ -273,6 +273,15 @@ class SessionMemoryStore:
         del self._sessions[session_key]
         self._save_to_disk()
         return True
+
+
+def memory_session_key(conversation_id: Optional[int | str]) -> str:
+    """Memory key for a conversation; empty (memory disabled) when there is no id.
+
+    Never key memory by IP: students behind one campus NAT share an address, so one
+    student's chat history and profile would leak into another student's answers.
+    """
+    return str(conversation_id).strip() if conversation_id is not None else ""
 
 
 # Global singleton instance in RAM

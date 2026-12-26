@@ -201,7 +201,7 @@ class ChatRequest(BaseModel):
     )
     client_ip: Optional[str] = Field(
         default=None,
-        description="Client IP address for session tracking and RAM-based personalization",
+        description="Client IP address for rate limiting and audit; never used to look up chat history",
     )
 
     @model_validator(mode="before")

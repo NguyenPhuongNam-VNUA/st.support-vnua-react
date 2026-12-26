@@ -392,8 +392,11 @@ async def output_guardrail_node(state: GraphState) -> GraphState:
     state["answer"] = answer.strip()
 
     # Cache only grounded, fully guarded answers. Cache failures are degraded-safe.
+    # Anonymous users share one cache scope, so answers shaped by a student's own
+    # history or profile must stay out of it.
     if (
         not state.get("cache_hit", False)
+        and not state.get("uses_session_context", False)
         and state.get("status") == RouteStatus.ANSWERED
         and state.get("answer")
         and verified_citations

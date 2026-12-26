@@ -145,22 +145,25 @@ class MessageRepository:
             logger.warning("Failed to persist chat messages to public.messages: %s", exc)
             return valid_conv_id
 
-    async def get_recent_history_by_ip(self, client_ip: str, limit: int = 6) -> List[Dict[str, str]]:
-        """Retrieves recent conversation turns for this client_ip within the 48-hour window."""
-        if not client_ip:
+    async def get_recent_history_by_session(
+        self, session_id: str, limit: int = 6
+    ) -> List[Dict[str, str]]:
+        """Retrieves recent turns of one conversation session within the 48-hour window."""
+        if not session_id:
             return []
         try:
             async with get_db_connection("vnua") as conn:
                 rows = await conn.fetch(
                     f"""
-                    SELECT sender, content
-                    FROM public.messages
-                    WHERE client_ip = $1
-                      AND created_at >= NOW() - INTERVAL '{self.ttl_hours} hours'
-                    ORDER BY id DESC
+                    SELECT m.sender, m.content
+                    FROM public.messages m
+                    JOIN public.conversations c ON c.id = m.conversation_id
+                    WHERE c.session_id = $1
+                      AND m.created_at >= NOW() - INTERVAL '{self.ttl_hours} hours'
+                    ORDER BY m.id DESC
                     LIMIT $2;
                     """,
-                    client_ip,
+                    session_id,
                     limit,
                 )
                 history = []
@@ -169,7 +172,7 @@ class MessageRepository:
                     history.append({"role": role, "content": row["content"]})
                 return history
         except Exception as exc:
-            logger.warning("Failed to fetch history from DB for IP %s: %s", client_ip, exc)
+            logger.warning("Failed to fetch session history from DB: %s", exc)
             return []
 
     async def cleanup_expired_messages(self) -> int:

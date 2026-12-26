@@ -145,11 +145,11 @@ async def generation_node(state: GraphState) -> GraphState:
         return state
 
     # Build Grounded or Conversational Prompt with RAM/disk memory personalization
-    from core_ai.data.memory_store import get_session_memory_store
+    from core_ai.data.memory_store import get_session_memory_store, memory_session_key
 
-    client_ip = state.get("client_ip") or "127.0.0.1"
+    session_key = memory_session_key(state.get("conversation_id"))
     mem_store = get_session_memory_store()
-    pers_ctx = mem_store.get_personalization_context(client_ip)
+    pers_ctx = mem_store.get_personalization_context(session_key)
 
     context_text = build_evidence_context(chunks)
     has_document_evidence = any(chunk.get("source_type") == "document" for chunk in chunks)
@@ -227,7 +227,7 @@ QUY TẮC BẢO MẬT & ĐẦU RA:
     if llm_port is not None:
         history_source = state.get("history", [])
         if not history_source:
-            history_source = mem_store.get_recent_history_messages(client_ip)
+            history_source = mem_store.get_recent_history_messages(session_key)
 
         history_messages = [
             ChatMessage(
@@ -237,6 +237,7 @@ QUY TẮC BẢO MẬT & ĐẦU RA:
             for item in history_source[-6:]
             if item.get("role") in ("user", "assistant") and item.get("content")
         ]
+        state["uses_session_context"] = bool(pers_ctx or history_messages)
         sampling_temp = agent_settings.temperature
         if hasattr(llm_port, "get_active_model_config") and hasattr(llm_port, "update_config"):
             active_cfg = await llm_port.get_active_model_config()

@@ -88,18 +88,19 @@ class GraphRunner:
         start_time = time.perf_counter()
         req_id = request.request_id or str(uuid.uuid4())
 
-        from core_ai.data.memory_store import get_session_memory_store
+        from core_ai.data.memory_store import get_session_memory_store, memory_session_key
 
         client_ip = request.client_ip or "127.0.0.1"
+        session_key = memory_session_key(request.conversation_id)
         mem_store = get_session_memory_store()
         history_items = [item.model_dump() for item in request.history]
         if not history_items:
-            history_items = mem_store.get_recent_history_messages(client_ip)
-        if not history_items:
+            history_items = mem_store.get_recent_history_messages(session_key)
+        if not history_items and session_key:
             msg_repo = get_component("message_repo")
-            if msg_repo is not None and hasattr(msg_repo, "get_recent_history_by_ip"):
+            if msg_repo is not None and hasattr(msg_repo, "get_recent_history_by_session"):
                 try:
-                    history_items = await msg_repo.get_recent_history_by_ip(client_ip)
+                    history_items = await msg_repo.get_recent_history_by_session(session_key)
                 except Exception:
                     pass
 
@@ -124,7 +125,7 @@ class GraphRunner:
 
         ans = final_state.get("answer", "")
         if ans:
-            mem_store.record_turn(client_ip, request.message, ans)
+            mem_store.record_turn(session_key, request.message, ans)
             try:
                 msg_repo = get_component("message_repo")
                 if msg_repo is not None:
@@ -176,18 +177,19 @@ class GraphRunner:
 
         event_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue()
 
-        from core_ai.data.memory_store import get_session_memory_store
+        from core_ai.data.memory_store import get_session_memory_store, memory_session_key
 
         client_ip = request.client_ip or "127.0.0.1"
+        session_key = memory_session_key(request.conversation_id)
         mem_store = get_session_memory_store()
         history_items = [item.model_dump() for item in request.history]
         if not history_items:
-            history_items = mem_store.get_recent_history_messages(client_ip)
-        if not history_items:
+            history_items = mem_store.get_recent_history_messages(session_key)
+        if not history_items and session_key:
             msg_repo = get_component("message_repo")
-            if msg_repo is not None and hasattr(msg_repo, "get_recent_history_by_ip"):
+            if msg_repo is not None and hasattr(msg_repo, "get_recent_history_by_session"):
                 try:
-                    history_items = await msg_repo.get_recent_history_by_ip(client_ip)
+                    history_items = await msg_repo.get_recent_history_by_session(session_key)
                 except Exception:
                     pass
 
@@ -330,7 +332,7 @@ class GraphRunner:
                     completed_payload.confidence,
                 )
                 if answer_text:
-                    mem_store.record_turn(client_ip, request.message, answer_text)
+                    mem_store.record_turn(session_key, request.message, answer_text)
                     try:
                         msg_repo = get_component("message_repo")
                         if msg_repo is not None:
